@@ -1,0 +1,22 @@
+{
+  "name": "az-housing-receptionist",
+  "version": "1.0.0",
+  "description": "Inbound AI phone receptionist for A-Z Housing Solutions (Twilio + OpenAI Realtime, modular provider).",
+  "main": "src/server.js",
+  "type": "commonjs",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "node src/server.js"
+  },
+  "engines": {
+    "node": ">=18"
+  },
+  "dependencies": {
+    "dotenv": "^16.4.5",
+    "express": "^4.19.2",
+    "googleapis": "^144.0.0",
+    "nodemailer": "^6.9.14",
+    "twilio": "^5.3.0",
+    "ws": "^8.18.0"
+  }
+}
