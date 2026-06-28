@@ -12,6 +12,9 @@ function transporter() {
     host: config.smtp.host,
     port: config.smtp.port,
     secure: config.smtp.secure,
+    connectionTimeout: 10000,
+    greetingTimeout: 10000,
+    socketTimeout: 15000,
     auth: { user: config.smtp.user, pass: config.smtp.pass },
   });
   return _transporter;
@@ -19,63 +22,70 @@ function transporter() {
 
 function formatLines(lead) {
   return [
-    `Caller type: ${lead.caller_type || '—'}`,
-    `Name: ${lead.name || '—'}`,
-    `Phone: ${lead.phone || '—'}`,
-    `Email: ${lead.email || '—'}`,
-    `Property city: ${lead.property_city || '—'}`,
-    `Property type: ${lead.property_type || '—'}`,
-    `Service needed: ${lead.service_needed || '—'}`,
-    `Unit vacant: ${lead.unit_vacant || '—'}`,
-    `Move-in date: ${lead.move_in_date || '—'}`,
-    `Best callback time: ${lead.callback_time || '—'}`,
-    `Notes: ${lead.notes || '—'}`,
+    `Caller type: ${lead.caller_type || '-'}`,
+    `Name: ${lead.name || '-'}`,
+    `Phone: ${lead.phone || '-'}`,
+    `Email: ${lead.email || '-'}`,
+    `Property city: ${lead.property_city || '-'}`,
+    `Property type: ${lead.property_type || '-'}`,
+    `Service needed: ${lead.service_needed || '-'}`,
+    `Unit vacant: ${lead.unit_vacant || '-'}`,
+    `Move-in date: ${lead.move_in_date || '-'}`,
+    `Best callback time: ${lead.callback_time || '-'}`,
+    `Notes: ${lead.notes || '-'}`,
   ];
 }
 
+async function sendLeadSms(lead, bodyOverride) {
+  if (!config.owner.phone) return { status: 'skipped', reason: 'OWNER_NOTIFICATION_PHONE not configured' };
+  const smsBody = bodyOverride || (
+    `New A-Z Housing lead\n` +
+    `${lead.name || 'Unknown'} (${lead.phone || 'no phone'})\n` +
+    `${lead.service_needed || 'service ?'} - ${lead.property_city || 'city ?'}\n` +
+    `Callback: ${lead.callback_time || '-'}`
+  );
+  await sendSms(config.owner.phone, smsBody);
+  return { status: 'sent' };
+}
+
+async function sendLeadEmail(lead, subjectOverride, bodyOverride) {
+  const tx = transporter();
+  if (config.owner.email && tx) {
+    const lines = formatLines(lead);
+    await tx.sendMail({
+      from: config.smtp.from || config.smtp.user,
+      to: config.owner.email,
+      subject: subjectOverride || `New lead: ${lead.name || 'Unknown'} - ${lead.service_needed || 'inquiry'}`,
+      text: bodyOverride || `A new lead came in through the phone receptionist:\n\n${lines.join('\n')}\n`,
+    });
+    return { status: 'sent' };
+  }
+  if (config.owner.email && !tx) return { status: 'skipped', reason: 'SMTP not configured' };
+  return { status: 'skipped', reason: 'OWNER_NOTIFICATION_EMAIL not configured' };
+}
+
 /**
- * Notify the owner about a new lead. Sends SMS (if a phone is configured) and
- * e-mail (if SMTP is configured). Never throws — returns a result summary so a
- * notification failure can't drop the lead.
+ * Backward-compatible helper. Sends SMS and email independently and never
+ * throws, so notification failures cannot stop lead persistence.
  */
 async function notifyOwner(lead) {
   const result = { sms: 'skipped', email: 'skipped' };
-  const lines = formatLines(lead);
 
-  // --- SMS (kept short for a text message) ---
-  if (config.owner.phone) {
-    const smsBody =
-      `New A-Z Housing lead\n` +
-      `${lead.name || 'Unknown'} (${lead.phone || 'no phone'})\n` +
-      `${lead.service_needed || 'service ?'} • ${lead.property_city || 'city ?'}\n` +
-      `Callback: ${lead.callback_time || '—'}`;
-    try {
-      await sendSms(config.owner.phone, smsBody);
-      result.sms = 'sent';
-    } catch (err) {
-      result.sms = `failed: ${err && err.message ? err.message : err}`;
-    }
+  try {
+    const sms = await sendLeadSms(lead);
+    result.sms = sms.status === 'sent' ? 'sent' : `skipped: ${sms.reason}`;
+  } catch (err) {
+    result.sms = `failed: ${err && err.message ? err.message : err}`;
   }
 
-  // --- Email ---
-  const tx = transporter();
-  if (config.owner.email && tx) {
-    try {
-      await tx.sendMail({
-        from: config.smtp.from || config.smtp.user,
-        to: config.owner.email,
-        subject: `New lead: ${lead.name || 'Unknown'} — ${lead.service_needed || 'inquiry'}`,
-        text: `A new lead came in through the phone receptionist:\n\n${lines.join('\n')}\n`,
-      });
-      result.email = 'sent';
-    } catch (err) {
-      result.email = `failed: ${err && err.message ? err.message : err}`;
-    }
-  } else if (config.owner.email && !tx) {
-    result.email = 'skipped: SMTP not configured';
+  try {
+    const email = await sendLeadEmail(lead);
+    result.email = email.status === 'sent' ? 'sent' : `skipped: ${email.reason}`;
+  } catch (err) {
+    result.email = `failed: ${err && err.message ? err.message : err}`;
   }
 
   return result;
 }
 
-module.exports = { notifyOwner };
+module.exports = { notifyOwner, sendLeadSms, sendLeadEmail };

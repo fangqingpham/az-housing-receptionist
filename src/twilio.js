@@ -3,6 +3,10 @@
 const twilio = require('twilio');
 const { config, mediaStreamUrl } = require('./config');
 
+const FALLBACK_MESSAGE =
+  'Thank you for calling A-Z Housing Solutions. Our virtual receptionist is temporarily unavailable right now. ' +
+  'Please leave your name, phone number, and reason for calling, and our team will follow up with you as soon as possible.';
+
 let _client = null;
 function client() {
   if (_client) return _client;
@@ -18,7 +22,7 @@ function client() {
  * (No <Say> — the greeting is spoken by the AI so the disclosure is part of the
  * realtime audio.)
  */
-function buildIncomingTwiml() {
+function buildIncomingTwiml(params = {}) {
   const wsUrl = mediaStreamUrl();
   const response = new twilio.twiml.VoiceResponse();
   if (!wsUrl) {
@@ -29,7 +33,22 @@ function buildIncomingTwiml() {
     return response.toString();
   }
   const connect = response.connect();
-  connect.stream({ url: wsUrl });
+  const stream = connect.stream({ url: wsUrl });
+  if (params.From) stream.parameter({ name: 'From', value: params.From });
+  return response.toString();
+}
+
+function buildFallbackTwiml() {
+  const response = new twilio.twiml.VoiceResponse();
+  response.say(FALLBACK_MESSAGE);
+  response.record({
+    action: `${config.publicBaseUrl}/twilio/voice/fallback-recording`,
+    method: 'POST',
+    maxLength: 90,
+    playBeep: true,
+    trim: 'trim-silence',
+  });
+  response.hangup();
   return response.toString();
 }
 
@@ -48,6 +67,12 @@ async function endCall(callSid) {
   await c.calls(callSid).update({ status: 'completed' });
 }
 
+async function redirectCallToFallback(callSid) {
+  const c = client();
+  if (!c || !callSid) throw new Error('Twilio call redirect not configured.');
+  await c.calls(callSid).update({ twiml: buildFallbackTwiml() });
+}
+
 /** Send an SMS to the owner. */
 async function sendSms(to, body) {
   const c = client();
@@ -57,4 +82,13 @@ async function sendSms(to, body) {
   return c.messages.create({ from: config.twilio.phoneNumber, to, body });
 }
 
-module.exports = { buildIncomingTwiml, validateIncoming, endCall, sendSms, client };
+module.exports = {
+  FALLBACK_MESSAGE,
+  buildIncomingTwiml,
+  buildFallbackTwiml,
+  validateIncoming,
+  endCall,
+  redirectCallToFallback,
+  sendSms,
+  client,
+};

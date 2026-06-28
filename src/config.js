@@ -49,7 +49,7 @@ const config = {
 
   // --- Shared realtime behavior ---
   realtime: {
-    voice: process.env.REALTIME_VOICE || 'alloy',
+    voice: process.env.OPENAI_REALTIME_VOICE || 'coral',
     // Keep spoken answers short to control cost.
     maxResponseTokens: int(process.env.REALTIME_MAX_RESPONSE_TOKENS, 350),
   },
@@ -84,6 +84,9 @@ const config = {
   // --- Google Sheets ---
   sheets: {
     spreadsheetId: process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '',
+    // Optional Google Apps Script / webhook URL. If set, this is used before
+    // the direct Google Sheets API credentials below.
+    webhookUrl: process.env.GOOGLE_SHEETS_WEBHOOK_URL || process.env.GOOGLE_APPS_SCRIPT_URL || '',
     // Service-account credentials. Accepts either raw JSON or base64-encoded JSON.
     serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
     // Tab/range to append to.
@@ -95,9 +98,9 @@ const config = {
     // Hard cap on call length (seconds). Call is force-ended at this point.
     maxSeconds: int(process.env.MAX_CALL_SECONDS, 180),
     // How long before the hard cap to nudge the AI to wrap up.
-    wrapUpLeadSeconds: int(process.env.WRAPUP_LEAD_SECONDS, 25),
+    wrapUpLeadSeconds: int(process.env.WRAPUP_LEAD_SECONDS, 140),
     // Fallback delay (ms) before hanging up if the Twilio "mark" never returns.
-    hangupFallbackMs: int(process.env.HANGUP_FALLBACK_MS, 8000),
+    hangupFallbackMs: int(process.env.HANGUP_FALLBACK_MS, 12000),
   },
 
   debug: bool(process.env.DEBUG_LOG, false),
@@ -123,8 +126,8 @@ function validate() {
   }
 
   if (!config.twilio.accountSid || !config.twilio.authToken) warnings.push('Twilio credentials are not fully set.');
-  if (!config.sheets.spreadsheetId) warnings.push('GOOGLE_SHEETS_SPREADSHEET_ID is not set (leads will not be saved to Sheets).');
-  if (!config.sheets.serviceAccountJson) warnings.push('GOOGLE_SERVICE_ACCOUNT_JSON is not set (leads will not be saved to Sheets).');
+  if (!config.sheets.webhookUrl && !config.sheets.spreadsheetId) warnings.push('Neither GOOGLE_SHEETS_WEBHOOK_URL nor GOOGLE_SHEETS_SPREADSHEET_ID is set (leads will not be saved to Sheets).');
+  if (!config.sheets.webhookUrl && !config.sheets.serviceAccountJson) warnings.push('Neither GOOGLE_SHEETS_WEBHOOK_URL nor GOOGLE_SERVICE_ACCOUNT_JSON is set (leads will not be saved to Sheets).');
   if (!config.owner.phone && !config.owner.email) warnings.push('Neither OWNER_NOTIFICATION_PHONE nor OWNER_NOTIFICATION_EMAIL is set (owner will not be notified).');
   return warnings;
 }

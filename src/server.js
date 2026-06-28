@@ -5,10 +5,10 @@ const express = require('express');
 const { WebSocketServer } = require('ws');
 
 const { config, validate, mediaStreamUrl } = require('./config');
-const { buildIncomingTwiml, validateIncoming, endCall } = require('./twilio');
+const { buildIncomingTwiml, validateIncoming, endCall, redirectCallToFallback } = require('./twilio');
 const { RealtimeSession } = require('./realtimeSession');
 const { appendLead } = require('./googleSheets');
-const { notifyOwner } = require('./notify');
+const { notifyOwner, sendLeadSms, sendLeadEmail } = require('./notify');
 const { WRAPUP_NOTE } = require('./receptionistPrompt');
 
 const app = express();
@@ -24,27 +24,93 @@ function log(...args) {
   console.log(`[${new Date().toISOString()}]`, ...args);
 }
 
+function withTimeout(promise, ms, label) {
+  let timer = null;
+  const timeout = new Promise((_, reject) => {
+    timer = setTimeout(() => reject(new Error(`${label} timed out after ${ms}ms`)), ms);
+  });
+  return Promise.race([promise, timeout]).finally(() => {
+    if (timer) clearTimeout(timer);
+  });
+}
+
 /**
- * Shared lead pipeline: save to Google Sheets, then notify the owner.
- * Notification failures do not fail the save. Returns a compact result the
- * realtime model can act on.
+ * Shared lead pipeline. Sheet/database, SMS, and email each run independently
+ * so one failure cannot prevent the others.
  */
 async function saveLeadAndNotify(lead) {
-  const result = { saved: false, notified: null };
+  log('LEAD_SAVE_STARTED', { name: lead.name || '', phone: lead.phone || '', service: lead.service_needed || '' });
+  const result = { saved: false, sheet: null, sms: null, email: null };
+
   try {
-    const sheet = await appendLead(lead);
+    const sheet = await withTimeout(appendLead(lead), 20000, 'SHEET_APPEND');
     result.saved = !!(sheet && sheet.ok);
+    result.sheet = sheet;
   } catch (err) {
     result.saved = false;
-    result.saveError = err && err.message ? err.message : String(err);
-    log('lead save failed:', result.saveError);
+    result.sheet = { error: err && err.message ? err.message : String(err) };
+    log('SHEET_APPEND_FAILED', { error: result.sheet.error });
   }
+
   try {
-    result.notified = await notifyOwner(lead);
+    log('SMS_SEND_STARTED');
+    const sms = await withTimeout(sendLeadSms(lead), 10000, 'SMS_SEND');
+    result.sms = sms;
+    if (sms.status === 'sent') log('SMS_SEND_SUCCESS');
+    else log('SMS_SEND_SKIPPED', { reason: sms.reason });
   } catch (err) {
-    result.notified = { error: err && err.message ? err.message : String(err) };
+    result.sms = { status: 'failed', error: err && err.message ? err.message : String(err) };
+    log('SMS_SEND_FAILED', { error: result.sms.error });
   }
+
+  try {
+    log('EMAIL_SEND_STARTED');
+    const email = await withTimeout(sendLeadEmail(lead), 15000, 'EMAIL_SEND');
+    result.email = email;
+    if (email.status === 'sent') log('EMAIL_SEND_SUCCESS');
+    else log('EMAIL_SEND_SKIPPED', { reason: email.reason });
+  } catch (err) {
+    result.email = { status: 'failed', error: err && err.message ? err.message : String(err) };
+    log('EMAIL_SEND_FAILED', { error: result.email.error });
+  }
+
   return result;
+}
+
+async function sendFallbackNotification(callSid, caller) {
+  const message =
+    `AI receptionist fallback triggered. OpenAI failed. Caller: ${caller || 'unknown'}. ` +
+    'Please check Railway logs.';
+  const lead = {
+    caller_type: 'fallback',
+    name: 'AI receptionist fallback',
+    phone: caller || '',
+    service_needed: 'OpenAI failed',
+    notes: message,
+    call_sid: callSid || '',
+  };
+
+  let sent = false;
+  try {
+    const sms = await withTimeout(sendLeadSms(lead, message), 10000, 'FALLBACK_SMS_SEND');
+    if (sms.status === 'sent') sent = true;
+  } catch (err) {
+    log('FALLBACK_NOTIFICATION_SMS_FAILED', { error: err && err.message ? err.message : String(err) });
+  }
+
+  try {
+    const email = await withTimeout(
+      sendLeadEmail(lead, 'URGENT: AI receptionist fallback triggered', message),
+      15000,
+      'FALLBACK_EMAIL_SEND'
+    );
+    if (email.status === 'sent') sent = true;
+  } catch (err) {
+    log('FALLBACK_NOTIFICATION_EMAIL_FAILED', { error: err && err.message ? err.message : String(err) });
+  }
+
+  if (sent) log('FALLBACK_NOTIFICATION_SENT');
+  else log('FALLBACK_NOTIFICATION_FAILED');
 }
 
 // ---------------------------------------------------------------------------
@@ -67,7 +133,7 @@ app.post('/twilio/voice/incoming', (req, res) => {
     log('rejected incoming webhook: invalid Twilio signature');
     return res.status(403).send('Invalid signature');
   }
-  res.type('text/xml').send(buildIncomingTwiml());
+  res.type('text/xml').send(buildIncomingTwiml(req.body || {}));
 });
 
 // Manual lead save (useful for testing without a live call).
@@ -90,6 +156,15 @@ app.post('/notify-owner', async (req, res) => {
   }
 });
 
+app.post('/twilio/voice/fallback-recording', (req, res) => {
+  log('FALLBACK_RECORDING_STARTED', {
+    callSid: req.body && req.body.CallSid,
+    recordingSid: req.body && req.body.RecordingSid,
+    recordingUrlPresent: !!(req.body && req.body.RecordingUrl),
+  });
+  res.type('text/xml').send('<Response><Hangup/></Response>');
+});
+
 // ---------------------------------------------------------------------------
 // WebSocket bridge: Twilio Media Streams <-> Realtime provider
 // ---------------------------------------------------------------------------
@@ -102,10 +177,15 @@ wss.on('connection', (twilioWs) => {
 
   let streamSid = null;
   let callSid = null;
+  let callerPhone = '';
   let realtimeReady = false;
+  let realtimeConnectStarted = false;
   let streamStarted = false;
   let greeted = false;
+  let aiAudioStarted = false;
   let closing = false;
+  let fallbackTriggered = false;
+  let leadSaveAttempted = false;
   let leadSaved = false;
   let usageLogged = false;
   const startedAt = Date.now();
@@ -113,6 +193,7 @@ wss.on('connection', (twilioWs) => {
   let wrapTimer = null;
   let hardTimer = null;
   let hangupFallback = null;
+  let realtimeStartTimer = null;
 
   function sendToTwilio(obj) {
     if (twilioWs.readyState === twilioWs.OPEN) {
@@ -121,8 +202,8 @@ wss.on('connection', (twilioWs) => {
   }
 
   function clearTimers() {
-    [wrapTimer, hardTimer, hangupFallback].forEach((t) => t && clearTimeout(t));
-    wrapTimer = hardTimer = hangupFallback = null;
+    [wrapTimer, hardTimer, hangupFallback, realtimeStartTimer].forEach((t) => t && clearTimeout(t));
+    wrapTimer = hardTimer = hangupFallback = realtimeStartTimer = null;
   }
 
   // Log token usage exactly once per call (every end path funnels through here).
@@ -134,6 +215,7 @@ wss.on('connection', (twilioWs) => {
     log('call usage', {
       callSid,
       reason,
+      fallback_triggered: fallbackTriggered,
       provider: u.provider,
       model: u.model,
       duration_sec: durationSec,
@@ -146,6 +228,35 @@ wss.on('connection', (twilioWs) => {
       output_audio_tokens: u.output_audio_tokens,
       input_cached_tokens: u.input_cached_tokens,
     });
+  }
+
+  function classifyOpenAiFailure(err) {
+    const msg = String((err && (err.message || err.code || err.type)) || err || '').toLowerCase();
+    if (msg.includes('quota') || msg.includes('billing') || msg.includes('insufficient_quota')) {
+      log('OPENAI_QUOTA_OR_BILLING_ERROR', { error: err && err.message ? err.message : String(err) });
+      return;
+    }
+    if (msg.includes('timeout') || msg.includes('timed out')) {
+      log('OPENAI_TIMEOUT', { error: err && err.message ? err.message : String(err) });
+      return;
+    }
+    log('OPENAI_REALTIME_CONNECTION_FAILED', { error: err && err.message ? err.message : String(err) });
+  }
+
+  async function triggerOpenAiFallback(reason, err) {
+    if (fallbackTriggered || closing || aiAudioStarted) return;
+    fallbackTriggered = true;
+    classifyOpenAiFailure(err || reason);
+    log('FALLBACK_TRIGGERED_OPENAI_FAILED', { callSid, reason });
+    clearTimers();
+    await sendFallbackNotification(callSid, callerPhone);
+    try {
+      await redirectCallToFallback(callSid);
+      log('FALLBACK_MESSAGE_PLAYED');
+    } catch (e) {
+      log('FALLBACK_REDIRECT_FAILED', { error: e && e.message ? e.message : String(e) });
+      await hangup('fallback redirect failed');
+    }
   }
 
   async function hangup(reason) {
@@ -171,9 +282,14 @@ wss.on('connection', (twilioWs) => {
   const session = new RealtimeSession({
     onReady() {
       realtimeReady = true;
+      if (realtimeStartTimer) {
+        clearTimeout(realtimeStartTimer);
+        realtimeStartTimer = null;
+      }
       maybeGreet();
     },
     onAudioDelta(b64) {
+      aiAudioStarted = true;
       if (streamSid) sendToTwilio({ event: 'media', streamSid, media: { payload: b64 } });
     },
     onSpeechStarted() {
@@ -182,16 +298,19 @@ wss.on('connection', (twilioWs) => {
     },
     async onFunctionCall({ name, call_id, args }) {
       if (name === 'save_lead') {
-        if (leadSaved) {
+        if (leadSaveAttempted) {
           session.sendFunctionResult(call_id, { status: 'already_saved' });
           return;
         }
-        leadSaved = true;
+        leadSaveAttempted = true;
         log('save_lead:', { name: args.name, phone: args.phone, service: args.service_needed });
         const result = await saveLeadAndNotify({ ...args, call_sid: callSid });
+        leadSaved = !!result.saved;
         session.sendFunctionResult(call_id, {
           status: result.saved ? 'saved' : 'save_failed',
-          owner_notified: result.notified,
+          sheet_saved: result.saved,
+          sms: result.sms,
+          email: result.email,
         });
       } else if (name === 'end_call') {
         session.sendFunctionResult(call_id, { status: 'ending' });
@@ -203,9 +322,11 @@ wss.on('connection', (twilioWs) => {
     },
     onError(err) {
       log('realtime error:', err && err.message ? err.message : err);
+      if (!aiAudioStarted) triggerOpenAiFallback('realtime error before greeting', err);
     },
     onClose() {
       log('realtime session closed');
+      if (!aiAudioStarted) triggerOpenAiFallback('realtime closed before greeting', 'OpenAI Realtime websocket closed before greeting');
     },
   });
 
@@ -217,8 +338,6 @@ wss.on('connection', (twilioWs) => {
     }
   }
 
-  session.connect();
-
   // --- Twilio -> us ---
   twilioWs.on('message', (raw) => {
     let data;
@@ -228,6 +347,13 @@ wss.on('connection', (twilioWs) => {
       case 'start': {
         streamSid = data.start && data.start.streamSid;
         callSid = data.start && data.start.callSid;
+        const custom = data.start && data.start.customParameters;
+        const start = data.start || {};
+        callerPhone =
+          (custom && (custom.From || custom.from || custom.Caller || custom.caller)) ||
+          start.from ||
+          start.caller ||
+          '';
         streamStarted = true;
         log('stream start', { callSid });
 
@@ -239,6 +365,18 @@ wss.on('connection', (twilioWs) => {
           session.createResponse();
         }, wrapMs);
         hardTimer = setTimeout(() => hangup('max call duration'), config.call.maxSeconds * 1000);
+
+        if (!realtimeConnectStarted) {
+          realtimeConnectStarted = true;
+          try {
+            session.connect();
+            realtimeStartTimer = setTimeout(() => {
+              triggerOpenAiFallback('OpenAI Realtime startup timeout', 'OpenAI Realtime startup timeout');
+            }, 10000);
+          } catch (err) {
+            triggerOpenAiFallback('Realtime session cannot be created', err);
+          }
+        }
 
         maybeGreet();
         break;
@@ -276,7 +414,22 @@ const warnings = validate();
 server.listen(config.port, () => {
   log(`A-Z Housing receptionist listening on port ${config.port}`);
   log(`Realtime provider: ${config.provider}`);
+  log(`Realtime voice: ${config.realtime.voice}`);
   log(`Media stream URL: ${mediaStreamUrl() || '(set PUBLIC_BASE_URL)'}`);
+  log('CONFIG_PRESENCE', {
+    googleSheetsWebhookConfigured: !!config.sheets.webhookUrl,
+    googleSpreadsheetIdConfigured: !!config.sheets.spreadsheetId,
+    googleServiceAccountConfigured: !!config.sheets.serviceAccountJson,
+    smtpHostConfigured: !!config.smtp.host,
+    smtpUserConfigured: !!config.smtp.user,
+    smtpPassConfigured: !!config.smtp.pass,
+    emailRecipientConfigured: !!config.owner.email,
+    smsRecipientConfigured: !!config.owner.phone,
+    twilioSmsFromConfigured: !!config.twilio.phoneNumber,
+    maxCallSeconds: config.call.maxSeconds,
+    wrapUpLeadSeconds: config.call.wrapUpLeadSeconds,
+    hangupFallbackMs: config.call.hangupFallbackMs,
+  });
   if (warnings.length) {
     log('Config warnings:');
     warnings.forEach((w) => log('  -', w));
