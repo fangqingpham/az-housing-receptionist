@@ -74,6 +74,7 @@ async function saveLeadAndNotify(lead) {
     log('EMAIL_SEND_FAILED', { error: result.email.error });
   }
 
+  log(`LEAD_SAVE_RESULT saved=${result.saved}`);
   return result;
 }
 
@@ -188,6 +189,8 @@ wss.on('connection', (twilioWs) => {
   let leadSaveAttempted = false;
   let leadSaved = false;
   let usageLogged = false;
+  let phoneReprompted = false;
+  let phoneAskLogged = false;
   const startedAt = Date.now();
 
   let wrapTimer = null;
@@ -298,6 +301,21 @@ wss.on('connection', (twilioWs) => {
     },
     async onFunctionCall({ name, call_id, args }) {
       if (name === 'save_lead') {
+        const phone = String(args.phone || '').trim();
+        if (phone) {
+          log(`FIELD_CAPTURED field=phone value=${phone}`);
+        } else {
+          log('FIELD_MISSING field=phone');
+          if (!phoneReprompted) {
+            phoneReprompted = true;
+            session.sendFunctionResult(call_id, {
+              status: 'missing_required_phone',
+              instruction: "Sorry, I didn't catch your phone number. Could you please say it again?",
+            });
+            return;
+          }
+          args.notes = `${args.notes || ''}${args.notes ? ' ' : ''}Phone number missing after one reprompt.`.trim();
+        }
         if (leadSaveAttempted) {
           session.sendFunctionResult(call_id, { status: 'already_saved' });
           return;
@@ -319,6 +337,10 @@ wss.on('connection', (twilioWs) => {
     },
     onTranscript(role, text) {
       if (config.debug) log(`transcript[${role}]:`, text);
+      if (role === 'assistant' && !phoneAskLogged && /\b(phone|number|callback number)\b/i.test(text || '')) {
+        phoneAskLogged = true;
+        log('AI_ASKED_FIELD field=phone');
+      }
     },
     onError(err) {
       log('realtime error:', err && err.message ? err.message : err);
@@ -358,9 +380,17 @@ wss.on('connection', (twilioWs) => {
         log('stream start', { callSid });
 
         // Cost-control timers.
-        const wrapMs = Math.max(0, (config.call.maxSeconds - config.call.wrapUpLeadSeconds) * 1000);
+        const wrapupStartsAt = config.call.wrapUpAtSeconds === null
+          ? Math.max(0, config.call.maxSeconds - config.call.wrapUpLeadSeconds)
+          : Math.max(0, config.call.wrapUpAtSeconds);
+        log(
+          `WRAPUP_TIMER_CONFIG maxSeconds=${config.call.maxSeconds} ` +
+          `wrapupLeadSeconds=${config.call.wrapUpLeadSeconds} wrapupStartsAt=${wrapupStartsAt}`
+        );
+        const wrapMs = Math.min(wrapupStartsAt, config.call.maxSeconds) * 1000;
         wrapTimer = setTimeout(() => {
-          log('wrap-up nudge');
+          const elapsedSeconds = Math.round((Date.now() - startedAt) / 1000);
+          log(`WRAPUP_TRIGGERED elapsedSeconds=${elapsedSeconds}`);
           session.sendSystemMessage(WRAPUP_NOTE);
           session.createResponse();
         }, wrapMs);
@@ -428,6 +458,7 @@ server.listen(config.port, () => {
     twilioSmsFromConfigured: !!config.twilio.phoneNumber,
     maxCallSeconds: config.call.maxSeconds,
     wrapUpLeadSeconds: config.call.wrapUpLeadSeconds,
+    wrapUpAtSeconds: config.call.wrapUpAtSeconds,
     hangupFallbackMs: config.call.hangupFallbackMs,
   });
   if (warnings.length) {

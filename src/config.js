@@ -22,6 +22,22 @@ function int(v, dflt) {
   return Number.isFinite(n) ? n : dflt;
 }
 
+function envHasValue(name) {
+  return process.env[name] !== undefined && process.env[name] !== null && String(process.env[name]).trim() !== '';
+}
+
+const maxCallSeconds = int(process.env.MAX_CALL_SECONDS, 180);
+const rawWrapUpLeadSeconds = int(process.env.WRAPUP_LEAD_SECONDS, 40);
+const rawWrapUpAtSeconds = envHasValue('WRAPUP_AT_SECONDS')
+  ? int(process.env.WRAPUP_AT_SECONDS, 140)
+  : null;
+const migratedWrapUpAtSeconds = rawWrapUpAtSeconds === null && rawWrapUpLeadSeconds > maxCallSeconds / 2
+  ? rawWrapUpLeadSeconds
+  : rawWrapUpAtSeconds;
+const effectiveWrapUpLeadSeconds = migratedWrapUpAtSeconds === null
+  ? rawWrapUpLeadSeconds
+  : Math.max(0, maxCallSeconds - migratedWrapUpAtSeconds);
+
 const config = {
   // --- Realtime provider selection ---
   provider: (process.env.PROVIDER || 'openai').trim().toLowerCase(),
@@ -96,9 +112,11 @@ const config = {
   // --- Call cost-control ---
   call: {
     // Hard cap on call length (seconds). Call is force-ended at this point.
-    maxSeconds: int(process.env.MAX_CALL_SECONDS, 180),
-    // How long before the hard cap to nudge the AI to wrap up.
-    wrapUpLeadSeconds: int(process.env.WRAPUP_LEAD_SECONDS, 140),
+    maxSeconds: maxCallSeconds,
+    // Preferred: elapsed seconds after call start when the AI should begin wrapping up.
+    wrapUpAtSeconds: migratedWrapUpAtSeconds,
+    // Backward-compatible: seconds before the hard cap to nudge the AI to wrap up.
+    wrapUpLeadSeconds: effectiveWrapUpLeadSeconds,
     // Fallback delay (ms) before hanging up if the Twilio "mark" never returns.
     hangupFallbackMs: int(process.env.HANGUP_FALLBACK_MS, 12000),
   },
