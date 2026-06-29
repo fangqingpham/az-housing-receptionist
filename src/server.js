@@ -40,41 +40,71 @@ function withTimeout(promise, ms, label) {
  */
 async function saveLeadAndNotify(lead) {
   log('LEAD_SAVE_STARTED', { name: lead.name || '', phone: lead.phone || '', service: lead.service_needed || '' });
-  const result = { saved: false, sheet: null, sms: null, email: null };
+  const result = {
+    saved: false,
+    sheetSaved: false,
+    emailSent: false,
+    smsSent: false,
+    sheet: null,
+    email: null,
+    sms: null,
+    errors: [],
+  };
 
   try {
     const sheet = await withTimeout(appendLead(lead), 20000, 'SHEET_APPEND');
-    result.saved = !!(sheet && sheet.ok);
+    result.sheetSaved = !!(sheet && sheet.ok);
+    result.saved = result.sheetSaved;
     result.sheet = sheet;
   } catch (err) {
+    const reason = err && err.message ? err.message : String(err);
+    result.sheetSaved = false;
     result.saved = false;
-    result.sheet = { error: err && err.message ? err.message : String(err) };
-    log('SHEET_APPEND_FAILED', { error: result.sheet.error });
+    result.sheet = { status: 'failed', error: reason };
+    result.errors.push(`sheet: ${reason}`);
+    log(`SHEET_APPEND_FAILED reason=${reason}`);
   }
 
   try {
     log('SMS_SEND_STARTED');
     const sms = await withTimeout(sendLeadSms(lead), 10000, 'SMS_SEND');
     result.sms = sms;
-    if (sms.status === 'sent') log('SMS_SEND_SUCCESS');
-    else log('SMS_SEND_SKIPPED', { reason: sms.reason });
+    result.smsSent = sms.status === 'sent';
+    if (result.smsSent) log('SMS_SEND_SUCCESS');
+    else {
+      result.errors.push(`sms: ${sms.reason || 'skipped'}`);
+      log(`SMS_SEND_FAILED reason=${sms.reason || 'skipped'}`);
+    }
   } catch (err) {
-    result.sms = { status: 'failed', error: err && err.message ? err.message : String(err) };
-    log('SMS_SEND_FAILED', { error: result.sms.error });
+    const reason = err && err.message ? err.message : String(err);
+    result.smsSent = false;
+    result.sms = { status: 'failed', error: reason };
+    result.errors.push(`sms: ${reason}`);
+    log(`SMS_SEND_FAILED reason=${reason}`);
   }
 
   try {
     log('EMAIL_SEND_STARTED');
     const email = await withTimeout(sendLeadEmail(lead), 15000, 'EMAIL_SEND');
     result.email = email;
-    if (email.status === 'sent') log('EMAIL_SEND_SUCCESS');
-    else log('EMAIL_SEND_SKIPPED', { reason: email.reason });
+    result.emailSent = email.status === 'sent';
+    if (result.emailSent) log('EMAIL_SEND_SUCCESS');
+    else {
+      result.errors.push(`email: ${email.reason || 'skipped'}`);
+      log(`EMAIL_SEND_FAILED reason=${email.reason || 'skipped'}`);
+    }
   } catch (err) {
-    result.email = { status: 'failed', error: err && err.message ? err.message : String(err) };
-    log('EMAIL_SEND_FAILED', { error: result.email.error });
+    const reason = err && err.message ? err.message : String(err);
+    result.emailSent = false;
+    result.email = { status: 'failed', error: reason };
+    result.errors.push(`email: ${reason}`);
+    log(`EMAIL_SEND_FAILED reason=${reason}`);
   }
 
-  log(`LEAD_SAVE_RESULT saved=${result.saved}`);
+  log(
+    `LEAD_SAVE_RESULT sheetSaved=${result.sheetSaved} ` +
+    `emailSent=${result.emailSent} smsSent=${result.smsSent}`
+  );
   return result;
 }
 
@@ -145,6 +175,30 @@ app.post('/lead/save', async (req, res) => {
   }
   const result = await saveLeadAndNotify(lead);
   res.status(result.saved ? 200 : 500).json(result);
+});
+
+app.get('/debug/lead-test', async (_req, res) => {
+  const lead = {
+    caller_type: 'debug',
+    name: 'Debug Test Lead',
+    phone: '+16474470097',
+    email: 'debug@example.com',
+    property_city: 'Toronto',
+    property_type: 'condo',
+    service_needed: 'tenant placement',
+    unit_vacant: 'unknown',
+    move_in_date: 'unknown',
+    callback_time: 'debug test',
+    notes: `Debug lead test from /debug/lead-test at ${new Date().toISOString()}`,
+    call_sid: 'debug-lead-test',
+  };
+  const result = await saveLeadAndNotify(lead);
+  res.status(result.sheetSaved ? 200 : 500).json({
+    sheetSaved: result.sheetSaved,
+    emailSent: result.emailSent,
+    smsSent: result.smsSent,
+    errors: result.errors,
+  });
 });
 
 // Manual owner notification (useful for testing SMS/email config).
@@ -326,7 +380,10 @@ wss.on('connection', (twilioWs) => {
         leadSaved = !!result.saved;
         session.sendFunctionResult(call_id, {
           status: result.saved ? 'saved' : 'save_failed',
-          sheet_saved: result.saved,
+          sheet_saved: result.sheetSaved,
+          email_sent: result.emailSent,
+          sms_sent: result.smsSent,
+          errors: result.errors,
           sms: result.sms,
           email: result.email,
         });
@@ -453,6 +510,7 @@ server.listen(config.port, () => {
     smtpHostConfigured: !!config.smtp.host,
     smtpUserConfigured: !!config.smtp.user,
     smtpPassConfigured: !!config.smtp.pass,
+    emailEnabled: config.smtp.enabled,
     emailRecipientConfigured: !!config.owner.email,
     smsRecipientConfigured: !!config.owner.phone,
     twilioSmsFromConfigured: !!config.twilio.phoneNumber,

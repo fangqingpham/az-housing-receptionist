@@ -7,6 +7,7 @@ const { sendSms } = require('./twilio');
 let _transporter = null;
 function transporter() {
   if (_transporter) return _transporter;
+  if (!config.smtp.enabled) return null;
   if (!config.smtp.host || !config.smtp.user || !config.smtp.pass) return null;
   _transporter = nodemailer.createTransport({
     host: config.smtp.host,
@@ -37,7 +38,7 @@ function formatLines(lead) {
 }
 
 async function sendLeadSms(lead, bodyOverride) {
-  if (!config.owner.phone) return { status: 'skipped', reason: 'OWNER_NOTIFICATION_PHONE not configured' };
+  if (!config.owner.phone) return { status: 'skipped', reason: 'SMS_TO / OWNER_NOTIFICATION_PHONE not configured' };
   const smsBody = bodyOverride || (
     `New A-Z Housing lead\n` +
     `${lead.name || 'Unknown'} (${lead.phone || 'no phone'})\n` +
@@ -60,8 +61,9 @@ async function sendLeadEmail(lead, subjectOverride, bodyOverride) {
     });
     return { status: 'sent' };
   }
+  if (!config.smtp.enabled) return { status: 'skipped', reason: 'EMAIL_ENABLED is false' };
   if (config.owner.email && !tx) return { status: 'skipped', reason: 'SMTP not configured' };
-  return { status: 'skipped', reason: 'OWNER_NOTIFICATION_EMAIL not configured' };
+  return { status: 'skipped', reason: 'EMAIL_TO / OWNER_NOTIFICATION_EMAIL not configured' };
 }
 
 /**

@@ -82,13 +82,14 @@ const config = {
 
   // --- Owner notification ---
   owner: {
-    phone: process.env.OWNER_NOTIFICATION_PHONE || '',
-    email: process.env.OWNER_NOTIFICATION_EMAIL || '',
+    phone: process.env.OWNER_NOTIFICATION_PHONE || process.env.SMS_TO || '',
+    email: process.env.OWNER_NOTIFICATION_EMAIL || process.env.EMAIL_TO || '',
   },
 
   // --- Optional SMTP for e-mail notifications (Zoho, etc.) ---
   // If these are not set, the app falls back to SMS-only notification via Twilio.
   smtp: {
+    enabled: bool(process.env.EMAIL_ENABLED, true),
     host: process.env.SMTP_HOST || '',
     port: int(process.env.SMTP_PORT, 465),
     secure: bool(process.env.SMTP_SECURE, true),
@@ -102,7 +103,12 @@ const config = {
     spreadsheetId: process.env.GOOGLE_SHEETS_SPREADSHEET_ID || '',
     // Optional Google Apps Script / webhook URL. If set, this is used before
     // the direct Google Sheets API credentials below.
-    webhookUrl: process.env.GOOGLE_SHEETS_WEBHOOK_URL || process.env.GOOGLE_APPS_SCRIPT_URL || '',
+    webhookUrl: process.env.GOOGLE_SHEETS_WEBHOOK_URL ||
+      process.env.GOOGLE_SHEET_WEBHOOK_URL ||
+      process.env.GOOGLE_APPS_SCRIPT_URL ||
+      process.env.APPS_SCRIPT_WEBHOOK_URL ||
+      '',
+    webhookEmptyOk: bool(process.env.GOOGLE_SHEETS_WEBHOOK_EMPTY_OK, true),
     // Service-account credentials. Accepts either raw JSON or base64-encoded JSON.
     serviceAccountJson: process.env.GOOGLE_SERVICE_ACCOUNT_JSON || '',
     // Tab/range to append to.
