@@ -2,20 +2,17 @@
 
 const { google } = require('googleapis');
 const { config } = require('./config');
+const { normalizeLead } = require('./lead');
 
 const HEADERS = [
   'Timestamp',
-  'Caller Type',
   'Name',
-  'Phone',
-  'Email',
-  'Property City',
-  'Property Type',
-  'Service Needed',
-  'Unit Vacant',
-  'Move-in Date',
-  'Callback Time',
-  'Notes',
+  'Callback Phone',
+  'Original Caller ID',
+  'Purpose Category',
+  'Purpose Summary',
+  'Notes / Voluntary Details',
+  'Emergency',
   'Call SID',
 ];
 
@@ -27,19 +24,16 @@ function log(...args) {
 }
 
 function leadRow(lead) {
+  lead = normalizeLead(lead);
   return [
-    new Date().toISOString(),
-    lead.caller_type || '',
+    lead.timestamp || new Date().toISOString(),
     lead.name || '',
-    lead.phone || '',
-    lead.email || '',
-    lead.property_city || '',
-    lead.property_type || '',
-    lead.service_needed || '',
-    lead.unit_vacant || '',
-    lead.move_in_date || '',
-    lead.callback_time || '',
+    lead.callback_phone || '',
+    lead.original_caller_id || '',
+    lead.purpose_category || '',
+    lead.purpose_summary || '',
     lead.notes || '',
+    lead.emergency ? 'yes' : '',
     lead.call_sid || '',
   ];
 }
@@ -128,13 +122,16 @@ async function sheetsApi() {
 /** Ensure the target tab has a header row (best-effort; ignored on failure). */
 async function ensureHeaders(api) {
   try {
-    const range = `${config.sheets.sheetName}!A1:M1`;
+    const range = `${config.sheets.sheetName}!A1:H1`;
     const res = await api.spreadsheets.values.get({
       spreadsheetId: config.sheets.spreadsheetId,
       range,
     });
-    const hasHeader = res.data.values && res.data.values.length > 0;
-    if (!hasHeader) {
+    const currentHeader = res.data.values && res.data.values[0];
+    const headerMatches = Array.isArray(currentHeader) &&
+      HEADERS.every((header, index) => currentHeader[index] === header) &&
+      currentHeader.length === HEADERS.length;
+    if (!headerMatches) {
       await api.spreadsheets.values.update({
         spreadsheetId: config.sheets.spreadsheetId,
         range,
@@ -194,4 +191,4 @@ async function appendLeadViaGoogleApi(lead) {
   return { ok: true, mode: 'googleapis', status: res.status, updatedRange };
 }
 
-module.exports = { appendLead, HEADERS };
+module.exports = { appendLead, HEADERS, leadRow };

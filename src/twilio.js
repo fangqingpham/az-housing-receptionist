@@ -19,8 +19,7 @@ function client() {
 /**
  * TwiML returned for an inbound call. It opens a bidirectional Media Stream to
  * our WebSocket endpoint; the AI then greets and runs the whole conversation.
- * (No <Say> — the greeting is spoken by the AI so the disclosure is part of the
- * realtime audio.)
+ * (No <Say> — the greeting is spoken by the AI as realtime audio.)
  */
 function buildIncomingTwiml(params = {}) {
   const wsUrl = mediaStreamUrl();
@@ -35,6 +34,8 @@ function buildIncomingTwiml(params = {}) {
   const connect = response.connect();
   const stream = connect.stream({ url: wsUrl });
   if (params.From) stream.parameter({ name: 'From', value: params.From });
+  if (params.Caller) stream.parameter({ name: 'Caller', value: params.Caller });
+  if (params.CallSid) stream.parameter({ name: 'CallSid', value: params.CallSid });
   return response.toString();
 }
 

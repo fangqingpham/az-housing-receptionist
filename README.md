@@ -159,28 +159,30 @@ Keep `VALIDATE_TWILIO_SIGNATURE=false` while testing with ngrok.
 
 Call your Twilio number. You should hear:
 
-> "Thank you for calling A-Z Housing Solutions. I'm the virtual receptionist. This call may
-> be recorded or transcribed…"
+> "Thank you for calling A-Z Housing Solutions. I can take your information and have a member
+> of our team call you back."
 
-Say you're a landlord needing tenant placement; give a name, phone, city, and callback time.
-It reads the details back, confirms, thanks you, and hangs up — within the 3-minute cap.
+Say you need tenant screening; give a name, confirm the Twilio caller ID callback number
+or provide a different number, and briefly state your reason for calling. It saves the
+callback lead, thanks you, and hangs up. Normal calls should finish in 30-60 seconds;
+the 3-minute cap remains as a fallback.
 
 **Test the pieces without a call:**
 ```bash
 curl -X POST http://localhost:8080/lead/save \
   -H "Content-Type: application/json" \
-  -d '{"name":"Test Landlord","phone":"+14165550123","property_city":"Toronto","service_needed":"tenant placement","callback_time":"weekday afternoons"}'
+  -d '{"name":"Test Caller","callback_phone":"+14165550123","original_caller_id":"+14165550123","purpose_category":"tenant_screening_or_placement","purpose_summary":"I need tenant screening."}'
 
 curl -X POST http://localhost:8080/notify-owner \
   -H "Content-Type: application/json" \
-  -d '{"name":"Test Landlord","phone":"+14165550123","service_needed":"tenant placement"}'
+  -d '{"name":"Test Caller","callback_phone":"+14165550123","purpose_category":"tenant_screening_or_placement","purpose_summary":"I need tenant screening."}'
 ```
 
 ## 7. Check saved leads in Google Sheets
 
 Open the spreadsheet from `GOOGLE_SHEETS_SPREADSHEET_ID`. Each call adds a row to the
-**Leads** tab: timestamp, caller type, name, phone, email, property city, property type,
-service needed, unit vacant, move-in date, callback time, notes, call SID.
+**Leads** tab: timestamp, name, callback phone, original caller ID, purpose category,
+purpose summary, notes / voluntary details, emergency flag, call SID.
 
 ## 8. Deploy to Railway
 
@@ -223,8 +225,8 @@ to also see per-event types and transcripts (secrets are never logged).
 - **Inbound only** — no outbound calling anywhere.
 - **No recording storage / no cross-call memory** — audio is streamed, not saved; each call is
   an isolated session.
-- **Approved FAQ only** — $995 tenant placement, $199 MLS add-on, Toronto/GTA, etc.; the model
-  is told not to invent details.
+- **Callback only** — the receptionist does not quote pricing, qualify callers, or start
+  tenant, landlord, buyer, seller, rental, or landing-arrangement applications.
 - **Legal / sensitive topics** redirected to a callback + optional referral, never answered.
 - **Secrets** are never written to logs.
 
@@ -233,11 +235,11 @@ to also see per-event types and transcripts (secrets are never logged).
 | # | Test | Where handled |
 |---|------|---------------|
 | 1 | Caller hears the AI greeting | `<Connect><Stream>` → model opens with greeting |
-| 2 | Recording/transcription disclosure | First line of `GREETING` |
-| 3 | $995 tenant placement price | Approved facts in prompt |
-| 4 | $199 MLS add-on price | Approved facts in prompt |
+| 2 | Short callback-intake greeting | `GREETING` |
+| 3 | Caller ID callback confirmation | Twilio `From` custom parameter + caller-ID system note |
+| 4 | Different / blocked callback number | `save_lead.callback_phone` |
 | 5 | Refuses legal advice, offers callback | `LEGAL_REDIRECT` guardrail |
-| 6 | Collects name, phone, city, service, callback time | `save_lead` required + priority fields |
+| 6 | Collects only name, callback number, and purpose | `save_lead` required fields |
 | 7 | Lead appears in Google Sheet | `googleSheets.appendLead` |
 | 8 | Owner receives notification | `notify.notifyOwner` (SMS + email) |
 | 9 | Call ends within 3 minutes | `MAX_CALL_SECONDS` hard timer |

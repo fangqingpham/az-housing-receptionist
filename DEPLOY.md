@@ -152,9 +152,10 @@ twilio phone-numbers:update <PHONE_SID> --voice-url=https://<your-railway-domain
 
 ## 7. Test one call
 
-Call your Twilio number. You should hear the greeting + recording disclosure, then the
-intake questions. Give a name, phone, city, service, and callback time. It confirms,
-thanks you, and hangs up within 3 minutes.
+Call your Twilio number. You should hear the short callback-intake greeting, then no
+more than three intake questions: name, callback-number confirmation or callback number,
+and call purpose. It saves the callback lead, thanks you, and hangs up. Normal calls
+should finish in 30-60 seconds; the 3-minute cap remains as a fallback.
 
 Then verify the three outputs:
 - **Lead:** a new row in the **Leads** tab of your Google Sheet.
@@ -165,11 +166,11 @@ Test the pieces without calling (replace the domain):
 ```bash
 curl -X POST https://<your-railway-domain>/lead/save \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Test Landlord\",\"phone\":\"+14165550123\",\"property_city\":\"Toronto\",\"service_needed\":\"tenant placement\",\"callback_time\":\"weekday afternoons\"}"
+  -d "{\"name\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"original_caller_id\":\"+14165550123\",\"purpose_category\":\"tenant_screening_or_placement\",\"purpose_summary\":\"I need tenant screening.\"}"
 
 curl -X POST https://<your-railway-domain>/notify-owner \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Test\",\"phone\":\"+14165550123\",\"service_needed\":\"tenant placement\"}"
+  -d "{\"name\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"purpose_category\":\"tenant_screening_or_placement\",\"purpose_summary\":\"I need tenant screening.\"}"
 ```
 
 ---

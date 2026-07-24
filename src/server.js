@@ -10,6 +10,7 @@ const { RealtimeSession } = require('./realtimeSession');
 const { appendLead } = require('./googleSheets');
 const { notifyOwner, sendLeadSms, sendLeadEmail } = require('./notify');
 const { WRAPUP_NOTE } = require('./receptionistPrompt');
+const { callerIdSystemNote, normalizeLead, validateLead } = require('./lead');
 
 const app = express();
 app.disable('x-powered-by');
@@ -39,7 +40,12 @@ function withTimeout(promise, ms, label) {
  * so one failure cannot prevent the others.
  */
 async function saveLeadAndNotify(lead) {
-  log('LEAD_SAVE_STARTED', { name: lead.name || '', phone: lead.phone || '', service: lead.service_needed || '' });
+  lead = normalizeLead(lead);
+  log('LEAD_SAVE_STARTED', {
+    name: lead.name || '',
+    callbackPhone: lead.callback_phone || '',
+    purpose: lead.purpose_category || '',
+  });
   const result = {
     saved: false,
     sheetSaved: false,
@@ -169,9 +175,10 @@ app.post('/twilio/voice/incoming', (req, res) => {
 
 // Manual lead save (useful for testing without a live call).
 app.post('/lead/save', async (req, res) => {
-  const lead = req.body || {};
-  if (!lead.name && !lead.phone) {
-    return res.status(400).json({ error: 'Provide at least a name or phone.' });
+  const lead = normalizeLead(req.body || {});
+  const missing = validateLead(lead);
+  if (missing.length) {
+    return res.status(400).json({ error: `Missing required field(s): ${missing.join(', ')}` });
   }
   const result = await saveLeadAndNotify(lead);
   res.status(result.saved ? 200 : 500).json(result);
@@ -179,16 +186,11 @@ app.post('/lead/save', async (req, res) => {
 
 app.get('/debug/lead-test', async (_req, res) => {
   const lead = {
-    caller_type: 'debug',
     name: 'Debug Test Lead',
-    phone: '+16474470097',
-    email: 'debug@example.com',
-    property_city: 'Toronto',
-    property_type: 'condo',
-    service_needed: 'tenant placement',
-    unit_vacant: 'unknown',
-    move_in_date: 'unknown',
-    callback_time: 'debug test',
+    callback_phone: '+16474470097',
+    original_caller_id: '+16474470097',
+    purpose_category: 'tenant_screening_or_placement',
+    purpose_summary: 'Debug tenant placement callback request',
     notes: `Debug lead test from /debug/lead-test at ${new Date().toISOString()}`,
     call_sid: 'debug-lead-test',
   };
@@ -243,8 +245,7 @@ wss.on('connection', (twilioWs) => {
   let leadSaveAttempted = false;
   let leadSaved = false;
   let usageLogged = false;
-  let phoneReprompted = false;
-  let phoneAskLogged = false;
+  let callerIdNoteSent = false;
   const startedAt = Date.now();
 
   let wrapTimer = null;
@@ -343,6 +344,10 @@ wss.on('connection', (twilioWs) => {
         clearTimeout(realtimeStartTimer);
         realtimeStartTimer = null;
       }
+      if (!callerIdNoteSent) {
+        callerIdNoteSent = true;
+        session.sendSystemMessage(callerIdSystemNote(callerPhone));
+      }
       maybeGreet();
     },
     onAudioDelta(b64) {
@@ -355,28 +360,27 @@ wss.on('connection', (twilioWs) => {
     },
     async onFunctionCall({ name, call_id, args }) {
       if (name === 'save_lead') {
-        const phone = String(args.phone || '').trim();
-        if (phone) {
-          log(`FIELD_CAPTURED field=phone value=${phone}`);
-        } else {
-          log('FIELD_MISSING field=phone');
-          if (!phoneReprompted) {
-            phoneReprompted = true;
-            session.sendFunctionResult(call_id, {
-              status: 'missing_required_phone',
-              instruction: "Sorry, I didn't catch your phone number. Could you please say it again?",
-            });
-            return;
-          }
-          args.notes = `${args.notes || ''}${args.notes ? ' ' : ''}Phone number missing after one reprompt.`.trim();
-        }
         if (leadSaveAttempted) {
           session.sendFunctionResult(call_id, { status: 'already_saved' });
           return;
         }
+        const normalizedLead = normalizeLead(args, { callSid, originalCallerId: callerPhone });
+        const missing = validateLead(normalizedLead);
+        if (missing.length) {
+          session.sendFunctionResult(call_id, {
+            status: 'missing_required_fields',
+            missing,
+            instruction: 'Ask only for the missing callback field(s), then call save_lead again. Do not ask property details.',
+          });
+          return;
+        }
         leadSaveAttempted = true;
-        log('save_lead:', { name: args.name, phone: args.phone, service: args.service_needed });
-        const result = await saveLeadAndNotify({ ...args, call_sid: callSid });
+        log('save_lead:', {
+          name: normalizedLead.name,
+          callbackPhone: normalizedLead.callback_phone,
+          purpose: normalizedLead.purpose_category,
+        });
+        const result = await saveLeadAndNotify(normalizedLead);
         leadSaved = !!result.saved;
         session.sendFunctionResult(call_id, {
           status: result.saved ? 'saved' : 'save_failed',
@@ -394,10 +398,6 @@ wss.on('connection', (twilioWs) => {
     },
     onTranscript(role, text) {
       if (config.debug) log(`transcript[${role}]:`, text);
-      if (role === 'assistant' && !phoneAskLogged && /\b(phone|number|callback number)\b/i.test(text || '')) {
-        phoneAskLogged = true;
-        log('AI_ASKED_FIELD field=phone');
-      }
     },
     onError(err) {
       log('realtime error:', err && err.message ? err.message : err);
@@ -434,7 +434,7 @@ wss.on('connection', (twilioWs) => {
           start.caller ||
           '';
         streamStarted = true;
-        log('stream start', { callSid });
+        log('stream start', { callSid, callerPhone: callerPhone || '' });
 
         // Cost-control timers.
         const wrapupStartsAt = config.call.wrapUpAtSeconds === null

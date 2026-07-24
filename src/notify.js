@@ -3,6 +3,7 @@
 const nodemailer = require('nodemailer');
 const { config } = require('./config');
 const { sendSms } = require('./twilio');
+const { normalizeLead } = require('./lead');
 
 let _transporter = null;
 function transporter() {
@@ -22,42 +23,52 @@ function transporter() {
 }
 
 function formatLines(lead) {
+  lead = normalizeLead(lead);
   return [
-    `Caller type: ${lead.caller_type || '-'}`,
     `Name: ${lead.name || '-'}`,
-    `Phone: ${lead.phone || '-'}`,
-    `Email: ${lead.email || '-'}`,
-    `Property city: ${lead.property_city || '-'}`,
-    `Property type: ${lead.property_type || '-'}`,
-    `Service needed: ${lead.service_needed || '-'}`,
-    `Unit vacant: ${lead.unit_vacant || '-'}`,
-    `Move-in date: ${lead.move_in_date || '-'}`,
-    `Best callback time: ${lead.callback_time || '-'}`,
-    `Notes: ${lead.notes || '-'}`,
+    `Callback phone: ${lead.callback_phone || '-'}`,
+    `Original caller ID: ${lead.original_caller_id || '-'}`,
+    `Purpose: ${lead.purpose_category || '-'}`,
+    `Summary: ${lead.purpose_summary || '-'}`,
+    `Notes / voluntary details: ${lead.notes || '-'}`,
+    `Emergency mentioned: ${lead.emergency ? 'yes' : 'no'}`,
+    `Call SID: ${lead.call_sid || '-'}`,
   ];
 }
 
-async function sendLeadSms(lead, bodyOverride) {
-  if (!config.owner.phone) return { status: 'skipped', reason: 'SMS_TO / OWNER_NOTIFICATION_PHONE not configured' };
-  const smsBody = bodyOverride || (
-    `New A-Z Housing lead\n` +
-    `${lead.name || 'Unknown'} (${lead.phone || 'no phone'})\n` +
-    `${lead.service_needed || 'service ?'} - ${lead.property_city || 'city ?'}\n` +
-    `Callback: ${lead.callback_time || '-'}`
+function buildLeadSmsBody(lead) {
+  lead = normalizeLead(lead);
+  return (
+    `New A-Z Housing callback\n` +
+    `Name: ${lead.name || 'Unknown'}\n` +
+    `Callback: ${lead.callback_phone || 'no phone'}\n` +
+    `Purpose: ${lead.purpose_category || 'other_inquiry'}\n` +
+    `Summary: ${lead.purpose_summary || '-'}`
   );
+}
+
+function buildLeadEmailText(lead) {
+  const lines = formatLines(lead);
+  return `A new lead came in through the phone receptionist:\n\n${lines.join('\n')}\n`;
+}
+
+async function sendLeadSms(lead, bodyOverride) {
+  lead = normalizeLead(lead);
+  if (!config.owner.phone) return { status: 'skipped', reason: 'SMS_TO / OWNER_NOTIFICATION_PHONE not configured' };
+  const smsBody = bodyOverride || buildLeadSmsBody(lead);
   await sendSms(config.owner.phone, smsBody);
   return { status: 'sent' };
 }
 
 async function sendLeadEmail(lead, subjectOverride, bodyOverride) {
+  lead = normalizeLead(lead);
   const tx = transporter();
   if (config.owner.email && tx) {
-    const lines = formatLines(lead);
     await tx.sendMail({
       from: config.smtp.from || config.smtp.user,
       to: config.owner.email,
-      subject: subjectOverride || `New lead: ${lead.name || 'Unknown'} - ${lead.service_needed || 'inquiry'}`,
-      text: bodyOverride || `A new lead came in through the phone receptionist:\n\n${lines.join('\n')}\n`,
+      subject: subjectOverride || `New callback: ${lead.name || 'Unknown'} - ${lead.purpose_category || 'inquiry'}`,
+      text: bodyOverride || buildLeadEmailText(lead),
     });
     return { status: 'sent' };
   }
@@ -90,4 +101,4 @@ async function notifyOwner(lead) {
   return result;
 }
 
-module.exports = { notifyOwner, sendLeadSms, sendLeadEmail };
+module.exports = { notifyOwner, sendLeadSms, sendLeadEmail, formatLines, buildLeadSmsBody, buildLeadEmailText };
