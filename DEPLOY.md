@@ -120,6 +120,7 @@ git push -u origin main
    | `OWNER_NOTIFICATION_EMAIL` | `info@azhouse.ca` |
    | `GOOGLE_SHEETS_SPREADSHEET_ID` | from the sheet URL |
    | `GOOGLE_SERVICE_ACCOUNT_JSON` | **base64** of the JSON file (easiest here) |
+   | `AUDIT_VERBOSE_TRANSCRIPTS` | `false` normally; set `true` only for transcript troubleshooting |
    | *(optional email)* `SMTP_HOST` … `SMTP_FROM` | Zoho SMTP |
 
    To make the base64 service-account value (PowerShell):
@@ -152,26 +153,34 @@ twilio phone-numbers:update <PHONE_SID> --voice-url=https://<your-railway-domain
 
 ## 7. Test one call
 
-Call your Twilio number. You should hear the short callback-intake greeting, then no
-more than three intake questions: name, callback-number confirmation or callback number,
-and call purpose. It saves the callback lead, thanks you, and hangs up. Normal calls
-should finish in 30-60 seconds; the 3-minute cap remains as a fallback.
+Call your Twilio number. You should hear the short callback-intake greeting, then a
+short callback intake: name, one name confirmation or spelling pass, callback-number
+confirmation or callback number, and call purpose. If the caller asks what services are
+available, the receptionist gives the short service list and asks which service the caller
+is calling about. It saves the callback lead only after a genuine purpose is confirmed,
+thanks you, and hangs up. Normal calls should finish in 30-75 seconds; the 3-minute cap
+remains as a fallback.
 
 Then verify the three outputs:
 - **Lead:** a new row in the **Leads** tab of your Google Sheet.
 - **Notification:** SMS to `OWNER_NOTIFICATION_PHONE` (and email if SMTP is set).
-- **Usage:** a `call usage` line in the Railway logs (tokens, duration, lead_saved).
+- **Usage/audit:** a `call usage` line and `AUDIT` entries in Railway logs. Search by
+  Call SID, for example: `railway logs | findstr CAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx`.
 
 Test the pieces without calling (replace the domain):
 ```bash
 curl -X POST https://<your-railway-domain>/lead/save \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"original_caller_id\":\"+14165550123\",\"purpose_category\":\"tenant_screening_or_placement\",\"purpose_summary\":\"I need tenant screening.\"}"
+  -d "{\"name\":\"Test Caller\",\"name_verified\":true,\"name_original_transcript\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"original_caller_id\":\"+14165550123\",\"purpose_category\":\"tenant_placement\",\"purpose_original_words\":\"I need tenant screening.\",\"purpose_summary\":\"Caller needs tenant screening.\",\"purpose_confirmed\":true}"
 
 curl -X POST https://<your-railway-domain>/notify-owner \
   -H "Content-Type: application/json" \
-  -d "{\"name\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"purpose_category\":\"tenant_screening_or_placement\",\"purpose_summary\":\"I need tenant screening.\"}"
+  -d "{\"name\":\"Test Caller\",\"name_verified\":true,\"name_original_transcript\":\"Test Caller\",\"callback_phone\":\"+14165550123\",\"purpose_category\":\"tenant_placement\",\"purpose_original_words\":\"I need tenant screening.\",\"purpose_summary\":\"Caller needs tenant screening.\",\"purpose_confirmed\":true}"
 ```
+
+Existing Google Sheets are migrated safely. The app appends missing new headers, such as
+`Name Verified`, `Original Name Transcript`, `Name Spelling`, and `Purpose Original Words`,
+to the current header row instead of overwriting existing columns.
 
 ---
 

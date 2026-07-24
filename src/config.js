@@ -128,6 +128,9 @@ const config = {
   },
 
   debug: bool(process.env.DEBUG_LOG, false),
+  audit: {
+    verboseTranscripts: bool(process.env.AUDIT_VERBOSE_TRANSCRIPTS, bool(process.env.DEBUG_LOG, false)),
+  },
 };
 
 /**

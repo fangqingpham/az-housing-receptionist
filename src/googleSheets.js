@@ -7,14 +7,34 @@ const { normalizeLead } = require('./lead');
 const HEADERS = [
   'Timestamp',
   'Name',
+  'Name Verified',
+  'Original Name Transcript',
+  'Name Spelling',
   'Callback Phone',
   'Original Caller ID',
   'Purpose Category',
+  'Purpose Original Words',
   'Purpose Summary',
   'Notes / Voluntary Details',
   'Emergency',
   'Call SID',
 ];
+
+const HEADER_VALUES = {
+  'Timestamp': (lead) => lead.timestamp || new Date().toISOString(),
+  'Name': (lead) => lead.name || '',
+  'Name Verified': (lead) => lead.name_verified ? 'yes' : 'no',
+  'Original Name Transcript': (lead) => lead.name_original_transcript || '',
+  'Name Spelling': (lead) => lead.name_spelling || '',
+  'Callback Phone': (lead) => lead.callback_phone || '',
+  'Original Caller ID': (lead) => lead.original_caller_id || '',
+  'Purpose Category': (lead) => lead.purpose_category || '',
+  'Purpose Original Words': (lead) => lead.purpose_original_words || '',
+  'Purpose Summary': (lead) => lead.purpose_summary || '',
+  'Notes / Voluntary Details': (lead) => lead.notes || '',
+  'Emergency': (lead) => lead.emergency ? 'yes' : '',
+  'Call SID': (lead) => lead.call_sid || '',
+};
 
 let _sheetsApi = null;
 
@@ -24,18 +44,15 @@ function log(...args) {
 }
 
 function leadRow(lead) {
+  return leadRowForHeaders(lead, HEADERS);
+}
+
+function leadRowForHeaders(lead, headers = HEADERS) {
   lead = normalizeLead(lead);
-  return [
-    lead.timestamp || new Date().toISOString(),
-    lead.name || '',
-    lead.callback_phone || '',
-    lead.original_caller_id || '',
-    lead.purpose_category || '',
-    lead.purpose_summary || '',
-    lead.notes || '',
-    lead.emergency ? 'yes' : '',
-    lead.call_sid || '',
-  ];
+  return headers.map((header) => {
+    const getter = HEADER_VALUES[header];
+    return getter ? getter(lead) : '';
+  });
 }
 
 function parseServiceAccount(raw) {
@@ -122,26 +139,46 @@ async function sheetsApi() {
 /** Ensure the target tab has a header row (best-effort; ignored on failure). */
 async function ensureHeaders(api) {
   try {
-    const range = `${config.sheets.sheetName}!A1:H1`;
+    const range = `${config.sheets.sheetName}!A1:Z1`;
     const res = await api.spreadsheets.values.get({
       spreadsheetId: config.sheets.spreadsheetId,
       range,
     });
-    const currentHeader = res.data.values && res.data.values[0];
-    const headerMatches = Array.isArray(currentHeader) &&
-      HEADERS.every((header, index) => currentHeader[index] === header) &&
-      currentHeader.length === HEADERS.length;
+    const currentHeader = (res.data.values && res.data.values[0]) || [];
+    let nextHeader = Array.isArray(currentHeader)
+      ? currentHeader.map((header) => String(header || '').trim()).filter(Boolean)
+      : [];
+    if (!nextHeader.length) nextHeader = [...HEADERS];
+    for (const header of HEADERS) {
+      if (!nextHeader.includes(header)) nextHeader.push(header);
+    }
+    const headerMatches = nextHeader.length === currentHeader.length &&
+      nextHeader.every((header, index) => currentHeader[index] === header);
     if (!headerMatches) {
+      const endColumn = columnName(nextHeader.length);
       await api.spreadsheets.values.update({
         spreadsheetId: config.sheets.spreadsheetId,
-        range,
+        range: `${config.sheets.sheetName}!A1:${endColumn}1`,
         valueInputOption: 'RAW',
-        requestBody: { values: [HEADERS] },
+        requestBody: { values: [nextHeader] },
       });
     }
+    return nextHeader;
   } catch (_e) {
     /* tab may not exist yet; append will surface a clearer error */
+    return HEADERS;
   }
+}
+
+function columnName(index) {
+  let n = index;
+  let name = '';
+  while (n > 0) {
+    const rem = (n - 1) % 26;
+    name = String.fromCharCode(65 + rem) + name;
+    n = Math.floor((n - 1) / 26);
+  }
+  return name || 'A';
 }
 
 /**
@@ -172,9 +209,9 @@ async function appendLeadViaGoogleApi(lead) {
     throw new Error('Google Sheets is not configured.');
   }
   const api = await sheetsApi();
-  await ensureHeaders(api);
+  const headers = await ensureHeaders(api);
 
-  const row = leadRow(lead);
+  const row = leadRowForHeaders(lead, headers);
 
   const res = await api.spreadsheets.values.append({
     spreadsheetId: config.sheets.spreadsheetId,
@@ -191,4 +228,4 @@ async function appendLeadViaGoogleApi(lead) {
   return { ok: true, mode: 'googleapis', status: res.status, updatedRange };
 }
 
-module.exports = { appendLead, HEADERS, leadRow };
+module.exports = { appendLead, HEADERS, leadRow, leadRowForHeaders };

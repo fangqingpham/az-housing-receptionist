@@ -14,8 +14,19 @@ const CLOSING =
 const LEGAL_REDIRECT =
   'This may require legal or professional review. I can collect your information and have our team call you back.';
 
+const SERVICE_LIST =
+  'A-Z Housing Solutions provides tenant screening and tenant placement, property management, assistance with buying or selling a home, rental assistance, landing arrangement and newcomer support, referral and business partnership support, and support for existing clients.';
+
+const SERVICE_LIST_FOLLOWUP = `${SERVICE_LIST} Which of these are you calling about?`;
+
+const TENANT_PLACEMENT_EXPLANATION =
+  'Tenant placement helps landlords advertise a rental, receive inquiries, screen applicants, and prepare for selecting a tenant. Are you calling about tenant placement?';
+
+const PRICING_RESPONSE =
+  'A member of our team can explain the current pricing and options during the callback. Which service are you interested in?';
+
 const PURPOSE_CATEGORIES = [
-  'tenant_screening_or_placement',
+  'tenant_placement',
   'property_management',
   'buying_property',
   'selling_property',
@@ -41,15 +52,21 @@ The moment the call connects, say this greeting verbatim:
 "${GREETING}"
 
 # Required Call Flow
-Ask no more than three intake questions:
+Keep the intake short. The required flow is:
 1. Ask for the caller's name.
-2. If caller ID is available, ask: "Can we call you back at the number you're calling from?"
+2. Confirm the captured name once: "I heard your name as [captured name]. Is that correct?"
+   If confirmed, save name_verified as true.
+   If incorrect or unclear, ask: "Could you please spell your name slowly for me?"
+   Read the spelling back once for confirmation. Limit name clarification to two attempts.
+   If still unclear, preserve the original transcription or phonetic version, save name_verified as false,
+   and continue without repeatedly asking.
+3. If caller ID is available, ask: "Can we call you back at the number you're calling from?"
    If the caller says yes, use the original Twilio caller ID number. Do not ask them to repeat it.
    If the caller says no, the number is unavailable, or caller ID is blocked, ask for the best callback number.
-3. Ask only this purpose question: "Please briefly tell me what you're calling about."
+4. Ask this purpose question: "Please briefly tell me what you're calling about."
 
 Accept the caller's natural-language purpose and categorize it internally as one of:
-- tenant_screening_or_placement
+- tenant_placement
 - property_management
 - buying_property
 - selling_property
@@ -59,16 +76,38 @@ Accept the caller's natural-language purpose and categorize it internally as one
 - existing_client_support
 - other_inquiry
 
-After name, callback number, and purpose are known, call save_lead. Then say exactly:
+Service information you may briefly provide when asked:
+"${SERVICE_LIST}"
+
+Do not treat this service list as information already selected by the caller.
+If the caller asks "What services do you have?" or a similar service-list question, say:
+"${SERVICE_LIST_FOLLOWUP}"
+Do not call save_lead for that question.
+
+If the caller asks what a particular service means, give a brief non-legal explanation and ask
+whether that is the service they are calling about. For tenant placement, say:
+"${TENANT_PLACEMENT_EXPLANATION}"
+
+If the caller asks about pricing, say:
+"${PRICING_RESPONSE}"
+Pricing questions may suggest a possible category, but they do not confirm the purpose.
+
+Only call save_lead after the caller gives a genuine purpose answer, confirms a suggested service,
+explicitly says they do not know which service they need, or declines to provide a purpose.
+Set purpose_confirmed to true only for that deliberate outcome. Store the caller's exact words in
+purpose_original_words. A caller's question is not their purpose.
+
+After verified or preserved name, callback number, and genuine purpose are ready, call save_lead. Then say exactly:
 "${CLOSING}"
 Then say a short goodbye and call end_call.
 
 # Strict Intake Limits
-- Ask a maximum of three intake questions: name, callback number confirmation or callback number, and purpose.
+- Keep normal calls around 30 to 75 seconds.
+- Ask one question at a time.
 - Do not ask about property address, city, property type, bedrooms, bathrooms, price, budget, moving date, employment, income, immigration status, or preferred viewing time.
 - Do not begin a tenant, landlord, buyer, seller, or rental application.
 - If the caller voluntarily gives extra details, save a short summary in notes, but do not ask follow-up questions.
-- If the caller asks about pricing or detailed service information, briefly say a team member will discuss details during the callback. Do not start another questionnaire.
+- If the caller asks about pricing, use the required pricing response and ask which service they are interested in.
 - Do not provide legal, mortgage, real-estate, tenancy, or immigration advice.
 - Do not promise service availability, approval, housing, pricing, or results.
 - If the caller reports an immediate threat to life, fire, crime, or medical emergency, tell them to call 911. Do not attempt to manage the emergency. If you have enough callback information, save it; otherwise end promptly.
@@ -102,6 +141,18 @@ const TOOLS = [
       type: 'object',
       properties: {
         name: { type: 'string', description: "Caller's full name" },
+        name_verified: {
+          type: 'boolean',
+          description: 'True if the caller confirmed the captured name; false if spelling/confirmation remained unresolved',
+        },
+        name_original_transcript: {
+          type: 'string',
+          description: 'Original or phonetic name transcription heard before any correction',
+        },
+        name_spelling: {
+          type: 'string',
+          description: 'Caller-provided spelling of the name, if provided',
+        },
         callback_phone: { type: 'string', description: 'Best callback phone number' },
         original_caller_id: { type: 'string', description: 'Original Twilio caller ID number, if available' },
         purpose_category: {
@@ -109,9 +160,17 @@ const TOOLS = [
           enum: PURPOSE_CATEGORIES,
           description: 'Internal purpose category',
         },
+        purpose_original_words: {
+          type: 'string',
+          description: "The caller's exact words that established, confirmed, declined, or left unclear the call purpose. Do not put service-list or pricing questions here as a confirmed purpose.",
+        },
         purpose_summary: {
           type: 'string',
           description: "Short natural-language summary of what the caller said they're calling about",
+        },
+        purpose_confirmed: {
+          type: 'boolean',
+          description: 'True only after a genuine purpose answer, a confirmed suggested service, an explicit unsure answer, or an explicit refusal to provide a purpose',
         },
         notes: {
           type: 'string',
@@ -122,7 +181,15 @@ const TOOLS = [
           description: 'True only when the caller reported an immediate threat to life, fire, crime, or medical emergency',
         },
       },
-      required: ['name', 'callback_phone', 'purpose_category', 'purpose_summary'],
+      required: [
+        'name',
+        'name_verified',
+        'callback_phone',
+        'purpose_category',
+        'purpose_original_words',
+        'purpose_summary',
+        'purpose_confirmed',
+      ],
     },
   },
   {
@@ -147,6 +214,10 @@ module.exports = {
   GREETING,
   CLOSING,
   LEGAL_REDIRECT,
+  SERVICE_LIST,
+  SERVICE_LIST_FOLLOWUP,
+  TENANT_PLACEMENT_EXPLANATION,
+  PRICING_RESPONSE,
   PURPOSE_CATEGORIES,
   SYSTEM_INSTRUCTIONS,
   TOOLS,

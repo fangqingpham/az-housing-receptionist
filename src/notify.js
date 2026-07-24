@@ -26,9 +26,13 @@ function formatLines(lead) {
   lead = normalizeLead(lead);
   return [
     `Name: ${lead.name || '-'}`,
+    `Name verified: ${lead.name_verified ? 'yes' : 'no'}`,
+    `Original name transcription: ${lead.name_original_transcript || '-'}`,
+    `Name spelling: ${lead.name_spelling || '-'}`,
     `Callback phone: ${lead.callback_phone || '-'}`,
     `Original caller ID: ${lead.original_caller_id || '-'}`,
     `Purpose: ${lead.purpose_category || '-'}`,
+    `Caller's original purpose words: ${lead.purpose_original_words || '-'}`,
     `Summary: ${lead.purpose_summary || '-'}`,
     `Notes / voluntary details: ${lead.notes || '-'}`,
     `Emergency mentioned: ${lead.emergency ? 'yes' : 'no'}`,
@@ -41,8 +45,10 @@ function buildLeadSmsBody(lead) {
   return (
     `New A-Z Housing callback\n` +
     `Name: ${lead.name || 'Unknown'}\n` +
+    `Verified: ${lead.name_verified ? 'yes' : 'no'}\n` +
     `Callback: ${lead.callback_phone || 'no phone'}\n` +
     `Purpose: ${lead.purpose_category || 'other_inquiry'}\n` +
+    `Original words: ${lead.purpose_original_words || '-'}\n` +
     `Summary: ${lead.purpose_summary || '-'}`
   );
 }

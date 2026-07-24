@@ -109,6 +109,8 @@ Key variables (full list/comments in `.env.example`):
 - **Google Sheets:** `GOOGLE_SHEETS_SPREADSHEET_ID`, `GOOGLE_SERVICE_ACCOUNT_JSON`
 - **Public URL:** `PUBLIC_BASE_URL` — the public HTTPS URL of this server; the `wss://`
   media-stream URL is derived from it automatically.
+- **Audit logging:** `AUDIT_VERBOSE_TRANSCRIPTS=false` by default. Minimal masked tool,
+  validation, outcome, and call-end audit logs are always written.
 
 ### Google service account setup
 1. In Google Cloud Console, create a **service account** and a **JSON key**.
@@ -162,27 +164,33 @@ Call your Twilio number. You should hear:
 > "Thank you for calling A-Z Housing Solutions. I can take your information and have a member
 > of our team call you back."
 
-Say you need tenant screening; give a name, confirm the Twilio caller ID callback number
-or provide a different number, and briefly state your reason for calling. It saves the
-callback lead, thanks you, and hangs up. Normal calls should finish in 30-60 seconds;
-the 3-minute cap remains as a fallback.
+Say your name, confirm the captured name, confirm the Twilio caller ID callback number
+or provide a different number, and briefly state your reason for calling. If you ask
+"What services do you have?", it gives the short service list and asks which one you are
+calling about. It saves the callback lead only after a genuine purpose is confirmed,
+thanks you, and hangs up. Normal calls should finish in 30-75 seconds; the 3-minute cap
+remains as a fallback.
 
 **Test the pieces without a call:**
 ```bash
 curl -X POST http://localhost:8080/lead/save \
   -H "Content-Type: application/json" \
-  -d '{"name":"Test Caller","callback_phone":"+14165550123","original_caller_id":"+14165550123","purpose_category":"tenant_screening_or_placement","purpose_summary":"I need tenant screening."}'
+  -d '{"name":"Test Caller","name_verified":true,"name_original_transcript":"Test Caller","callback_phone":"+14165550123","original_caller_id":"+14165550123","purpose_category":"tenant_placement","purpose_original_words":"I need tenant screening.","purpose_summary":"Caller needs tenant screening.","purpose_confirmed":true}'
 
 curl -X POST http://localhost:8080/notify-owner \
   -H "Content-Type: application/json" \
-  -d '{"name":"Test Caller","callback_phone":"+14165550123","purpose_category":"tenant_screening_or_placement","purpose_summary":"I need tenant screening."}'
+  -d '{"name":"Test Caller","name_verified":true,"name_original_transcript":"Test Caller","callback_phone":"+14165550123","purpose_category":"tenant_placement","purpose_original_words":"I need tenant screening.","purpose_summary":"Caller needs tenant screening.","purpose_confirmed":true}'
 ```
 
 ## 7. Check saved leads in Google Sheets
 
 Open the spreadsheet from `GOOGLE_SHEETS_SPREADSHEET_ID`. Each call adds a row to the
-**Leads** tab: timestamp, name, callback phone, original caller ID, purpose category,
+**Leads** tab: timestamp, name, name verified, original name transcription, name spelling,
+callback phone, original caller ID, purpose category, caller's original purpose words,
 purpose summary, notes / voluntary details, emergency flag, call SID.
+
+Existing sheets are migrated safely: the app reads the current header row and appends any
+missing new columns to the end instead of overwriting existing column positions.
 
 ## 8. Deploy to Railway
 
@@ -199,7 +207,19 @@ Any host with long-lived WebSocket support works (Render, Fly.io, etc.).
 
 ---
 
-## Token usage logging
+## Audit and token usage logging
+
+Every call writes production-safe structured `AUDIT` log entries keyed by Call SID for
+stream start, tool calls, tool validation, final lead outcome, and call end. Phone numbers
+are masked and secrets are redacted. To troubleshoot a specific call in Railway logs,
+search for the Call SID, for example:
+
+```bash
+railway logs | findstr CAxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx
+```
+
+Set `AUDIT_VERBOSE_TRANSCRIPTS=true` to include masked caller and assistant transcript
+turns in the same audit stream. Leave it false for normal production operation.
 
 After **every call** the server logs one structured line, e.g.:
 
@@ -221,7 +241,8 @@ to also see per-event types and transcripts (secrets are never logged).
 - **3-minute hard cap** (`MAX_CALL_SECONDS`); a wrap-up nudge fires ~25s before, and the call
   is force-ended via the Twilio REST API at the cap.
 - **Short replies** — instructions + `REALTIME_MAX_RESPONSE_TOKENS` keep turns brief.
-- **Ends after the lead is saved** — `save_lead` → thank-you line → `end_call`.
+- **Ends after the lead is saved** — invalid `save_lead` attempts reprompt; valid `save_lead`
+  → thank-you line → `end_call`.
 - **Inbound only** — no outbound calling anywhere.
 - **No recording storage / no cross-call memory** — audio is streamed, not saved; each call is
   an isolated session.
@@ -239,7 +260,7 @@ to also see per-event types and transcripts (secrets are never logged).
 | 3 | Caller ID callback confirmation | Twilio `From` custom parameter + caller-ID system note |
 | 4 | Different / blocked callback number | `save_lead.callback_phone` |
 | 5 | Refuses legal advice, offers callback | `LEGAL_REDIRECT` guardrail |
-| 6 | Collects only name, callback number, and purpose | `save_lead` required fields |
+| 6 | Collects only confirmed/preserved name, callback number, and genuine purpose | `save_lead` required fields + purpose gate |
 | 7 | Lead appears in Google Sheet | `googleSheets.appendLead` |
 | 8 | Owner receives notification | `notify.notifyOwner` (SMS + email) |
 | 9 | Call ends within 3 minutes | `MAX_CALL_SECONDS` hard timer |

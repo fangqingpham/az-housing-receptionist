@@ -11,6 +11,8 @@ const { appendLead } = require('./googleSheets');
 const { notifyOwner, sendLeadSms, sendLeadEmail } = require('./notify');
 const { WRAPUP_NOTE } = require('./receptionistPrompt');
 const { callerIdSystemNote, normalizeLead, validateLead } = require('./lead');
+const { auditLog, maskPhone, maskValue } = require('./auditLog');
+const { buildSaveLeadValidation, canEndCallBeforeLeadSaved } = require('./toolGuards');
 
 const app = express();
 app.disable('x-powered-by');
@@ -43,7 +45,7 @@ async function saveLeadAndNotify(lead) {
   lead = normalizeLead(lead);
   log('LEAD_SAVE_STARTED', {
     name: lead.name || '',
-    callbackPhone: lead.callback_phone || '',
+    callbackPhone: maskPhone(lead.callback_phone || ''),
     purpose: lead.purpose_category || '',
   });
   const result = {
@@ -187,10 +189,14 @@ app.post('/lead/save', async (req, res) => {
 app.get('/debug/lead-test', async (_req, res) => {
   const lead = {
     name: 'Debug Test Lead',
-    callback_phone: '+16474470097',
-    original_caller_id: '+16474470097',
-    purpose_category: 'tenant_screening_or_placement',
+    name_verified: true,
+    name_original_transcript: 'Debug Test Lead',
+    callback_phone: '+14165550123',
+    original_caller_id: '+14165550123',
+    purpose_category: 'tenant_placement',
+    purpose_original_words: 'Debug tenant placement callback request',
     purpose_summary: 'Debug tenant placement callback request',
+    purpose_confirmed: true,
     notes: `Debug lead test from /debug/lead-test at ${new Date().toISOString()}`,
     call_sid: 'debug-lead-test',
   };
@@ -286,6 +292,12 @@ wss.on('connection', (twilioWs) => {
       output_audio_tokens: u.output_audio_tokens,
       input_cached_tokens: u.input_cached_tokens,
     });
+    auditLog(log, callSid, 'call_end', {
+      reason,
+      lead_saved: leadSaved,
+      fallback_triggered: fallbackTriggered,
+      duration_sec: durationSec,
+    });
   }
 
   function classifyOpenAiFailure(err) {
@@ -359,29 +371,42 @@ wss.on('connection', (twilioWs) => {
       if (streamSid) sendToTwilio({ event: 'clear', streamSid });
     },
     async onFunctionCall({ name, call_id, args }) {
+      auditLog(log, callSid, 'tool_call', { tool: name, args });
       if (name === 'save_lead') {
         if (leadSaveAttempted) {
-          session.sendFunctionResult(call_id, { status: 'already_saved' });
+          const already = { status: 'already_saved' };
+          auditLog(log, callSid, 'tool_validation', { tool: name, result: already });
+          session.sendFunctionResult(call_id, already);
           return;
         }
-        const normalizedLead = normalizeLead(args, { callSid, originalCallerId: callerPhone });
-        const missing = validateLead(normalizedLead);
-        if (missing.length) {
-          session.sendFunctionResult(call_id, {
-            status: 'missing_required_fields',
-            missing,
-            instruction: 'Ask only for the missing callback field(s), then call save_lead again. Do not ask property details.',
+        const validation = buildSaveLeadValidation(args, { callSid, originalCallerId: callerPhone });
+        if (!validation.ok) {
+          auditLog(log, callSid, 'tool_validation', {
+            tool: name,
+            status: validation.result.status,
+            missing: validation.missing,
+            purpose_gate: validation.purposeGate,
           });
+          session.sendFunctionResult(call_id, validation.result);
           return;
         }
+        const normalizedLead = validation.lead;
         leadSaveAttempted = true;
         log('save_lead:', {
           name: normalizedLead.name,
-          callbackPhone: normalizedLead.callback_phone,
+          callbackPhone: maskPhone(normalizedLead.callback_phone),
           purpose: normalizedLead.purpose_category,
         });
         const result = await saveLeadAndNotify(normalizedLead);
         leadSaved = !!result.saved;
+        auditLog(log, callSid, 'lead_outcome', {
+          saved: leadSaved,
+          sheet_saved: result.sheetSaved,
+          email_sent: result.emailSent,
+          sms_sent: result.smsSent,
+          errors: result.errors,
+          lead: normalizedLead,
+        });
         session.sendFunctionResult(call_id, {
           status: result.saved ? 'saved' : 'save_failed',
           sheet_saved: result.sheetSaved,
@@ -392,12 +417,26 @@ wss.on('connection', (twilioWs) => {
           email: result.email,
         });
       } else if (name === 'end_call') {
+        const reason = args && args.reason ? args.reason : '';
+        if (!leadSaved && !canEndCallBeforeLeadSaved(reason)) {
+          const blocked = {
+            status: 'blocked_lead_not_saved',
+            instruction: 'Do not end the call yet. Continue the short callback intake and call save_lead only after a valid lead is saved.',
+          };
+          auditLog(log, callSid, 'tool_validation', { tool: name, result: blocked, lead_saved: leadSaved });
+          session.sendFunctionResult(call_id, blocked);
+          return;
+        }
+        auditLog(log, callSid, 'tool_validation', { tool: name, result: { status: 'ending' }, lead_saved: leadSaved });
         session.sendFunctionResult(call_id, { status: 'ending' });
         endCallAfterPlayback('end_call tool');
       }
     },
     onTranscript(role, text) {
-      if (config.debug) log(`transcript[${role}]:`, text);
+      if (config.audit.verboseTranscripts) {
+        auditLog(log, callSid, 'transcript', { role, text });
+      }
+      if (config.debug) log(`transcript[${role}]:`, maskValue(text));
     },
     onError(err) {
       log('realtime error:', err && err.message ? err.message : err);
@@ -434,7 +473,8 @@ wss.on('connection', (twilioWs) => {
           start.caller ||
           '';
         streamStarted = true;
-        log('stream start', { callSid, callerPhone: callerPhone || '' });
+        log('stream start', { callSid, callerPhone: maskPhone(callerPhone || '') });
+        auditLog(log, callSid, 'stream_start', { callerPhone });
 
         // Cost-control timers.
         const wrapupStartsAt = config.call.wrapUpAtSeconds === null
